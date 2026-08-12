@@ -1,0 +1,4 @@
+nltk==3.10.2
+contractions==0.1.73
+pandas==3.0.5
+textattack==0.3.10
