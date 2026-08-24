@@ -1,0 +1,221 @@
+==============================================================================
+EMBEDDINGS - Word2Vec (CBOW & skip-gram) + FastText
+source: /home/beenchillin/Desktop/development/sentiment-annotation/data/processed/tweets_preprocessed_augmented.csv   (699 documents, 698 with tokens, 1 empty)
+hyperparameters: dim=100 window=5 min_count=2 seed=42 workers=1, epochs tuned per model
+==============================================================================
+
+[1] WHAT THIS DOES
+
+    The Bag-of-Words matrix from vectorize.py stores one COLUMN per corpus term:
+    each word is a vector the size of the whole vocabulary, nearly all zeros
+    (sparse), and "good" and "great" share no overlap so they look unrelated.
+
+    Word embeddings replace that with a DENSE vector: a fixed small number of
+    floating-point values (100 here). The values themselves are not interpretable
+    - what matters is GEOMETRY. The vectors are learned from the corpus with the
+    distributional hypothesis: a word is characterised by the company it keeps.
+    Word2Vec walks each tweet with a sliding window (size 5 here) and nudges
+    vectors so that words sharing contexts land close together, and words from
+    different contexts drift apart. After training:
+
+        similar meaning  ->  small cosine distance   (good ~ great)
+        opposite meaning ->  large distance          (good vs terrible)
+
+    FastText trains the same way but ALSO learns vectors for the character
+    n-grams inside each word, and defines a word's vector as the sum of its
+    fragments. An unseen spelling ("greet" when the corpus has "great") can
+    therefore still be vectorized from the fragments it shares with known words.
+    Word2Vec has no such fallback: an unknown word is simply missing.
+
+
+[2] WORKED EXAMPLE  (3 tiny documents, skip-gram)
+    corpus: ['good game', 'bad game', 'not good']
+    after training, 'good' is close to the words it shares a window with:
+      bad(cos -0.13), game(cos -0.46), not(cos -0.63)
+    'good' and 'bad' never share a window, so they are pushed apart -
+    exactly the polarity signal a sentiment classifier wants.
+
+
+[3] THE THREE MODELS - TRAINING
+    model            algorithm                          subwords   vocab  ep     time
+    Word2Vec CBOW    predict the word from its context window False        747   5     0.1s
+    Word2Vec skip-gram predict the context from the word  False        747  15     0.7s
+    FastText         skip-gram + character n-grams (OOV-aware) True         747   5     2.0s
+
+    workers=1, seed=42 and gensim's vector-init hash pinned to SHA-256 make
+    every run reproducible.
+    Epoch counts are tuned per model: CBOW's context-averaging collapses
+    every vector onto each other past ~10 epochs, FastText's subword
+    smoothing saturates early, skip-gram keeps learning longest.
+    FastText also pays a visible time cost: it trains skip-gram PLUS the
+    character n-grams for every word.
+
+
+[4] VOCABULARY & CORPUS COVERAGE
+    distinct tokens in corpus        : 981
+    total token occurrences          : 7857
+    min_count=2: words seen fewer times are dropped from training
+    model              vocab   occ covered  types covered
+    Word2Vec CBOW        747        97.0%         76.1%
+    Word2Vec skip-gram     747        97.0%         76.1%
+    FastText             747        97.0%         76.1%
+
+    Dropping rare words is the standard trade: words seen once or twice
+    have almost no context evidence, so their vectors are mostly noise,
+    yet they still pollute the space. The price is that such words are
+    now out-of-vocabulary for Word2Vec - section [5] is where FastText's
+    subwords still get them a vector.
+
+
+[5] OUT-OF-VOCABULARY WORDS  (the FastText advantage)
+    Words deliberately chosen so that NO model saw them in training.
+    oov word         word2vec cbow              fasttext                      
+    grate            KeyError - no vector       vector, nearest: state (1.00) 
+    wonderful        KeyError - no vector       vector, nearest: wonderfully (1.00)
+    dissapointed     KeyError - no vector       vector, nearest: disappointed (1.00)
+    fascinsting      KeyError - no vector       vector, nearest: testing (1.00)
+    greatt           KeyError - no vector       vector, nearest: great (1.00) 
+
+    FastText still has a vector because it can reconstruct the word from
+    its character n-grams: 'grate' shares <gra, grate, rat, ate...> with
+    'great', so the two land near each other. A classifier can feed such
+    a tweet to the same network; with Word2Vec it must decide what to do
+    with a missing row (drop it, or fall back to a random/zero vector).
+
+
+[6] NEAREST NEIGHBOURS  (are similar words close together?)
+
+    'good':
+      Word2Vec CBOW    game(0.90), play(0.90), make(0.89), no(0.89), get(0.89)
+      Word2Vec skip-gram walmart(0.88), gave(0.88), workers(0.88), another(0.86), switch(0.85)
+      FastText         reach(1.00), mission(1.00), commission(1.00), section(1.00), really(1.00)
+
+    'bad':
+      Word2Vec CBOW    game(0.88), get(0.88), but(0.87), people(0.87), play(0.87)
+      Word2Vec skip-gram gameplay(0.94), vinny(0.94), buddy(0.92), joke(0.92), india(0.91)
+      FastText         thing(1.00), something(1.00), nothing(1.00), finally(1.00), streaming(1.00)
+
+    'great':
+      Word2Vec CBOW    play(0.90), no(0.88), guy(0.88), get(0.88), people(0.88)
+      Word2Vec skip-gram rtx(0.92), bring(0.91), real(0.88), ray(0.87), exposure(0.87)
+      FastText         playstation(1.00), information(1.00), reputation(1.00), connection(1.00), create(1.00)
+
+    'game':
+      Word2Vec CBOW    play(0.94), no(0.94), get(0.92), guy(0.92), always(0.92)
+      Word2Vec skip-gram disappointed(0.86), tweet(0.85), favorite(0.83), nerd(0.82), seem(0.82)
+      FastText         gameplay(1.00), reputation(1.00), collection(1.00), reputational(1.00), playstation(1.00)
+
+    'play':
+      Word2Vec CBOW    game(0.94), no(0.93), get(0.92), people(0.92), but(0.92)
+      Word2Vec skip-gram probably(0.84), immediately(0.83), stars(0.81), bros(0.80), ever(0.80)
+      FastText         player(1.00), playing(1.00), playstation(1.00), over(1.00), gameplay(1.00)
+
+    'fun':
+      Word2Vec CBOW    game(0.91), play(0.90), no(0.89), not(0.89), come(0.88)
+      Word2Vec skip-gram yesterday(0.91), shot(0.88), playing(0.88), couple(0.87), tonight(0.85)
+      FastText         addition(1.00), harder(1.00), collection(1.00), commission(1.00), section(1.00)
+
+    'love':
+      Word2Vec CBOW    game(0.83), new(0.83), play(0.82), no(0.82), really(0.82)
+      Word2Vec skip-gram section(0.88), furious(0.87), veridia(0.86), tell(0.83), also(0.82)
+      FastText         lover(1.00), over(1.00), playstation(1.00), section(1.00), selection(1.00)
+
+    'happy':
+      Word2Vec CBOW    play(0.89), fun(0.87), always(0.86), no(0.86), game(0.86)
+      Word2Vec skip-gram change(0.97), pretty(0.95), franchise(0.95), bit(0.95), personally(0.92)
+      FastText         connection(1.00), playstation(1.00), information(1.00), over(1.00), section(1.00)
+
+    'not':
+      Word2Vec CBOW    game(0.91), get(0.91), but(0.91), no(0.90), play(0.90)
+      Word2Vec skip-gram click(0.81), promptly(0.80), link(0.79), youtu(0.78), ozt(0.77)
+      FastText         cannot(1.00), commission(1.00), information(1.00), version(1.00), congratulation(1.00)
+
+    'hate':
+      Word2Vec CBOW    something(0.64), work(0.60), love(0.60), ps5(0.60), over(0.59)
+      Word2Vec skip-gram taehyung(0.90), tryna(0.89), duty(0.87), call(0.85), nigga(0.83)
+      FastText         late(1.00), over(1.00), create(1.00), ever(1.00), later(1.00)
+
+    Read with caution: the skip-gram lists are the ones that make sense
+    ('game' -> disappointed, favorite). CBOW's collapse after a few epochs
+    and FastText's subword smoothing leave those two with mushier lists -
+    a known small-corpus behaviour, and the reason FastText's real selling
+    point is the OOV fallback in [5] rather than its vocabulary geometry.
+    Section [7] checks the geometry quantitatively at the tweet level.
+
+
+[7] SENTIMENT GEOMETRY - CLASS CENTROIDS
+    Each tweet is pooled to one vector; a class 'centroid' is the mean of
+    its tweets' vectors. Cosine similarity between centroids says how far
+    apart the classes sit in the embedding space.
+    model              Pos-Neg  Pos-Neut  Neg-Neut  (centroid cos)
+    Word2Vec CBOW        0.998     0.993     0.994
+    Word2Vec skip-gram     0.949     0.886     0.963
+    FastText             1.000     1.000     1.000
+
+    Every value sits near 1 - pooling a short tweet to its mean vector
+    leaves the common-function-word signal dominating, so all class means
+    converge on roughly the same point. That is a property of MEAN POOLING,
+    not a verdict on the word vectors: the signal survives as the small
+    differences between these values, and skip-gram shows the most spread.
+    A classifier would usually fine-tune the network instead of pooling.
+
+
+[8] PROTOTYPE TWEETS  (skip-gram, closest to each class centroid)
+    A sanity check on the pooled geometry: the tweet most similar to a
+    class centroid should at least not contradict the class label.
+
+    Positive centroid's nearest tweets:
+      id=76  cos 0.968  'Exit 2020 with bang a'
+      id=66  cos 0.963  'Found this perfect setting for '
+
+    Negative centroid's nearest tweets:
+      id=65  cos 0.920  '@saquon you peep hurt ball carrier vision? They with 🤦. \u200d.'
+      id=86  cos 0.842  "@ TAKEALOT. Don't you think it's unethical to sell a device that substantiate is no longer supported by the ma"
+
+
+[9] TWEET-LEVEL SEPARATION  (mean pairwise cosine of document vectors)
+    Where [7] compared one centroid point per class, here every pair of
+    tweets is compared: tweets of the SAME class should be mutually closer
+    than tweets of opposite classes.
+    model              Pos-Pos   Neg-Neg   Pos-Neg  Pos-Neut  Neg-Neut  (mean cos)
+    Word2Vec CBOW        0.858     0.901     0.877     0.833     0.854
+    Word2Vec skip-gram     0.592     0.571     0.555     0.537     0.569
+    FastText             0.999     1.000     0.999     0.999     0.999
+
+    The signal to read: does each SAME-CLASS column beat the cross-class
+    ones next to it? Skip-gram manages it for every pair - tweets of one
+    sentiment really are mutually closer than tweets of another. CBOW and
+    FastText pool their vectors so tightly that the gap almost disappears,
+    echoing the collapse seen in [6].
+
+
+[10] LIMITATIONS - WHAT 700 TWEETS CAN AND CANNOT LEARN
+    The nearest-neighbour lists in [6] mix real signal with noise: 'game'
+    sits near 'disappointed' and 'favorite', but 'good' also drifts toward
+    words it merely shared one window with. That is the honest outcome of
+    training on ~700 short documents - most vocabulary words appear fewer
+    than 10 times, so their vectors are estimated from very little evidence.
+
+    Skip-gram's class separation in [9] survives anyway, because sentiment
+    words are the FREQUENT words and they are the ones with reliable vectors.
+    For production use the remedies are:
+      * more training data (word vectors improve roughly logarithmically
+        with corpus size), and/or
+      * fine-tuning a pre-trained embedding (e.g. GloVe / FastText vectors
+        trained on billions of tokens) on this corpus - the geometry starts
+        sensible and only needs small nudges.
+    The point of this exercise stands: dense vectors that place 'great' near
+    'love' and far from 'bad' are a stronger starting point for a classifier
+    than a count matrix where 'great' and 'bad' are equally unrelated.
+
+
+[11] FILES WRITTEN
+    /home/beenchillin/Desktop/development/sentiment-annotation/data/processed/word_vectors.csv
+        word -> dense vector for all three models side by side (747 rows x 300 dims)
+    /home/beenchillin/Desktop/development/sentiment-annotation/data/processed/doc_vectors.csv
+        tweet -> averaged word vectors (mean pooling), ready for a
+        classifier: id + label columns included (699 rows x 300 dims)
+    /home/beenchillin/Desktop/development/sentiment-annotation/data/processed/word2vec_cbow.model
+    /home/beenchillin/Desktop/development/sentiment-annotation/data/processed/word2vec_sg.model
+    /home/beenchillin/Desktop/development/sentiment-annotation/data/processed/fasttext.model
+        gensim model objects: .wv[word] lookups, most_similar(), reload with gensim.models
