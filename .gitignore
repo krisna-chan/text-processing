@@ -10,8 +10,13 @@ __pycache__/
 nltk_data/
 .cache/
 
+# OS / editor
 .DS_Store
 *.swp
+Thumbs.db
+.vscode/
+.idea/
+.ipynb_checkpoints/
 
 # LibreOffice lock files (created while a CSV is open)
 .~lock.*#

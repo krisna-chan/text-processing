@@ -1,15 +1,21 @@
-# Twitter Sentiment — Annotation, Augmentation & Preprocessing
+# Twitter Sentiment — Annotation, Augmentation, Preprocessing & Embeddings
 
 Text mining coursework: annotate a tweet corpus in Doccano, score inter-annotator
-agreement, augment the data, and preprocess it.
+agreement, augment the data, preprocess it, vectorise it, and train word
+embeddings on it.
 
 **Group 2** — augmentation uses random swapping, random insertion, and random
 deletion via the TextAttack framework.
 
+This repository combines two iterations of the same assignment: the **group
+pipeline** (`scripts/`, canonical) and a later **hardened v2 pipeline**
+(`scripts/text_processing/`, kept for reference with its own data tree and
+process docs).
+
 ## Pipeline
 
 ```
-annotate (Doccano)  ->  score agreement  ->  AUGMENT  ->  preprocess
+annotate (Doccano)  ->  score agreement  ->  AUGMENT  ->  preprocess  ->  vectorise / embed
 ```
 
 Augmentation runs **before** preprocessing, as the brief specifies. That order
@@ -22,13 +28,31 @@ which degrades the synonym lookups.
 | Script | Purpose |
 |---|---|
 | `scripts/doccano_export.py` | Pull annotations out of Doccano via its REST API |
-| `02_agreement_analysis.py` | Cohen's + Fleiss' kappa over the original 8-pass corpus |
-| `scripts/preprocess.py` | 14-stage cleaning pipeline (`--csv`, `--tag`) |
-| `04_compare_with_classmate.py` | Two-annotator comparison with alignment checks |
-| `scripts/doccano_setup.py` | Build a reproducible Doccano project from a CSV |
+| `scripts/score.py` | **Scoring** — Cohen's + Fleiss' kappa for N annotators |
 | `scripts/validate.py` | Validate an export, compare two annotators |
 | `scripts/augment.py` | **Data augmentation** — TextAttack swap / insert / delete |
-| `scripts/score.py` | **Scoring** — Cohen's + Fleiss' kappa for N annotators |
+| `scripts/preprocess.py` | 14-stage cleaning pipeline (`--csv`, `--tag`) |
+| `scripts/vectorize.py` | Bag-of-Words count matrices, uni/bi/tri-grams |
+| `scripts/embeddings.py` | **Word2Vec (CBOW + skip-gram) & FastText** training + comparison |
+| `scripts/doccano_setup.py` | Build a reproducible Doccano project from a CSV |
+
+### Hardened v2 pipeline (`scripts/text_processing/`)
+
+An independent second iteration with extra guards: negation-safe augmentation
+retries, no-op duplicate removal, SHA-256-pinned gensim hashing for
+byte-reproducible vectors, and skip-gram + L2-normalised mean-pool document
+vectors. Full rationale in `docs/PROCESS_REPORT.md`; peer-annotation guide in
+`docs/ANNOTATION_INSTRUCTIONS.md`. Its data lives under `data/text_processing/`.
+
+```bash
+./.venv/bin/python scripts/text_processing/preprocess.py    # raw -> processed
+./.venv/bin/python scripts/text_processing/augment.py       # processed -> augmented
+./.venv/bin/python scripts/text_processing/embeddings.py    # augmented -> models + .npy doc vectors
+```
+
+> Modeling note (v2): its 669 rows contain up to 7 near-duplicates per source
+> tweet — split train/test **grouped by `source_id`** so variants never straddle
+> the boundary.
 
 ## Setup
 
@@ -48,6 +72,14 @@ python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
 
 ```bash
 ./.venv/bin/python scripts/preprocess.py --csv data/augmented_corpus.csv --tag augmented
+```
+
+```bash
+./.venv/bin/python scripts/vectorize.py --csv data/processed/tweets_preprocessed_augmented.csv --tag augmented
+```
+
+```bash
+./.venv/bin/python scripts/embeddings.py --csv data/processed/tweets_preprocessed_augmented.csv --tag augmented
 ```
 
 ```bash
@@ -125,12 +157,37 @@ POS tags), and short-token removal.
 of exactly the tweets labelled Negative. 31 words are restored, leaving 172
 active stopwords.
 
+## Embeddings
+
+`scripts/embeddings.py` trains three dense-representation models side by side
+on the preprocessed tokens:
+
+| Model | Algorithm | Epochs | Notes |
+|---|---|---|---|
+| Word2Vec CBOW | word from context | 5 | collapses if trained longer on this corpus |
+| Word2Vec skip-gram | context from word | 15 | cleanest neighbours, best class separation |
+| FastText | skip-gram + char n-grams | 5 | the only one that can vectorize unseen words |
+
+- dim=100, window=5, min_count=2, seed=42, workers=1, and gensim's
+  vector-initialisation hash pinned to SHA-256 → fully reproducible runs.
+- Head-to-head sections in the report: vocabulary coverage, **out-of-vocabulary
+  handling** (`dissapointed` → KeyError under Word2Vec, nearest `disappointed`
+  under FastText), nearest-neighbour sanity lists, class-centroid geometry,
+  prototype tweets, and mean pairwise tweet similarity per sentiment class.
+- Honest finding: ~700 short tweets teach solid geometry only for frequent
+  sentiment words; rare-word neighbours stay noisy (see §10 of the report).
+
+Outputs: `data/processed/{word2vec_cbow,word2vec_sg,fasttext}.model`,
+`data/processed/word_vectors*.csv` (all three models' word vectors),
+`data/processed/doc_vectors*.csv` (mean-pooled tweet vectors, classifier-ready),
+and `reports/embeddings_report*.txt`.
+
 ## Outputs
 
 | File | Contents |
 |---|---|
 | `data/augmented_corpus.csv` | 698 rows — originals plus augmented variants |
 | `data/cleaned_corpus_augmented.csv` | The augmented corpus, preprocessed |
-| `reports/augmentation_report.txt` | Techniques, balance, safety checks, examples |
-| `reports/preprocessing_report_*.txt` | Stage-by-stage output on real tweets |
-| `reports/agreement_scores.txt` | Kappa scores across annotators |
+| `data/processed/` | Tokenized/lemmatized corpus, count matrices, vocabularies, embedding models and vector CSVs |
+| `data/text_processing/` | Self-contained data tree of the hardened v2 pipeline (raw → processed → augmented → embeddings) |
+| `reports/*.txt` | Stage-by-stage output on real tweets, agreement, augmentation safety, vectorization and embedding comparisons |
