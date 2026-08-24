@@ -12,3 +12,6 @@ Thumbs.db
 
 # Notebook checkpoints
 .ipynb_checkpoints/
+
+# Large embedding model binaries (FastText n-gram dump ~800MB)
+data/embeddings/*.model.wv.vectors_ngrams.npy

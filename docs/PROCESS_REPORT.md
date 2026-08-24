@@ -1,8 +1,9 @@
 # Process Report: Tweet Corpus Preprocessing and Augmentation
 
 This report documents the full pipeline applied to a Twitter sentiment corpus for an
-NLP assignment: from corpus acquisition and annotation, through text preprocessing,
-to data augmentation — including every decision made and the reasoning behind it.
+NLP assignment: from corpus acquisition and annotation, through text preprocessing
+and data augmentation, to embedding training — including every decision made and
+the reasoning behind it.
 
 ---
 
@@ -105,13 +106,72 @@ Framework: **TextAttack** (v0.3.10) — chosen for its ready-made transforms
 | C | Skip tweets with < 3 tokens | 2 degenerate tweets dropped (600 → **588 rows**) |
 | D | Multi-tag labels normalized to first label (`Irrelevant#Positive → Irrelevant`) | 4 dirty rows cleaned, **no data loss** |
 
-Final augmented dataset (`tweets_augmented.csv`, 588 rows):
+### v2 → v3 fixes (embedding-corpus review)
+
+A review of how the augmented file feeds downstream embedding training surfaced
+two corpus-level problems:
+
+| Fix | Change | Result |
+|---|---|---|
+| E | Original tweets written as their own rows (`technique=original`) | embedding corpus previously contained **only** perturbed text — the 98 real tweets were absent |
+| F | Exact-duplicate variants dropped per tweet (`drop_duplicates` on `source_id + augmented_text`) | swap/delete can repeat themselves: **17 no-op duplicates removed** (688 raw → 669 final rows) |
+
+Final dataset (`tweets_augmented.csv`, **669 rows**):
 `source_id, entity, label, technique, augmented_text`
-Label distribution: Positive 222, Negative 222, Irrelevant 78, Neutral 66.
+Per technique: insert 194, swap 192, delete 185, original 98.
+Label distribution: Positive 256, Negative 249, Irrelevant 91, Neutral 73.
+
+> **Modeling caveat:** every source tweet now appears up to 7× as a near-duplicate.
+> Train/test splits must be **grouped by `source_id`**, or variants will leak
+> across the boundary.
 
 ---
 
-## 4. Files
+## 4. Embedding Training
+
+`embeddings.py` trains both **Word2Vec** and **FastText** on the augmented corpus
+and exports one mean-pooled document vector per row for downstream
+classification.
+
+| Hyperparameter | Value | Why |
+|---|---|---|
+| Algorithm | Word2Vec **and** FastText, skip-gram (`sg=1`) | skip-gram gives better rare-word vectors than the CBOW default at this scale (~910-word vocab) |
+| Vector size / window | 100 / 5 | standard defaults; window 5 covers short tweets |
+| min_count | 1 | corpus is tiny (7.9k tokens); every word counts — revisit once real (non-augmented) data grows |
+| Epochs | 30 | small corpus needs many passes |
+| FastText n-grams | 3–6 chars | enables OOV vectors via subwords |
+
+### Decisions & rationale
+
+1. **Subword-aware doc vectors** — v1 pooled word vectors only when the token was
+   already in vocab, which silently disabled FastText's main advantage (char
+   n-gram vectors for unseen words) *and* zeroed out any OOV token. Replaced with
+   `KeyedVectors.get_mean_vector(..., pre_normalize=True, post_normalize=True)`:
+   FastText falls back to n-grams instead of dropping the token, each word vector
+   is L2-normalized before averaging (so long tweets don't dominate), and the
+   result is normalized again.
+2. **Real reproducibility** — gensim initializes word vectors from Python's
+   `hash()`, which is salted per process. `seed=42` + `workers=1` alone still
+   produced different models run-to-run. A pinned SHA-256 `hashfxn` makes reruns
+   byte-identical (**verified**: two consecutive runs produce identical `.npy`
+   checksums).
+3. **Sanity checks over a fake metric** — the old in-vocab "OOV rate" was
+   evaluated on the training docs with `min_count=1`, so it could only ever print
+   `0.000`. Removed; replaced by printing nearest neighbors of sentiment probe
+   words (`great`, `good`, `bad`, `game`) after each training run so quality can
+   be eyeballed per run.
+4. **Artifacts** — full `.model` per algorithm plus a compact inference-only
+   `.wv` export for Word2Vec; skipped for FastText because its n-gram matrix
+   (~800MB) would be duplicated on disk. The 800MB dump is git-ignored.
+5. **One row manifest** — `tweets_rows.csv` is written once (it is identical for
+   both models) instead of twice.
+
+**Measured result:** vocab 910, dim 100, doc-vector matrix 669×100 per model,
+row-aligned with `tweets_rows.csv`.
+
+---
+
+## 5. Files
 
 | File | Description |
 |---|---|
@@ -119,15 +179,20 @@ Label distribution: Positive 222, Negative 222, Irrelevant 78, Neutral 66.
 | `scripts/preprocess.py` | Preprocessing pipeline (v2) |
 | `data/processed/preprocessing_stages.csv` | Per-stage output for every tweet |
 | `data/processed/tweets_preprocessed.csv` | Final preprocessed corpus |
-| `scripts/augment.py` | Augmentation pipeline (v2, hardened) |
-| `data/augmented/tweets_augmented.csv` | 588 augmented rows (final) |
+| `scripts/augment.py` | Augmentation pipeline (v3: originals + dedup) |
+| `data/augmented/tweets_augmented.csv` | 669 rows (98 originals + 571 variants, final) |
 | `data/augmented/tweets_augmented_v1.csv` | Pre-hardening snapshot (600 rows) for comparison |
+| `scripts/embeddings.py` | Word2Vec / FastText training (v2) |
+| `data/embeddings/{word2vec,fasttext}.model` | Trained gensim models |
+| `data/embeddings/tweets_{word2vec,fasttext}.npy` | 669×100 doc-vector matrices |
+| `data/embeddings/tweets_rows.csv` | Row manifest aligned with the vector matrices |
 
 ---
 
-## 5. Next Steps
+## 6. Next Steps
 
 - Score inter-annotator agreement (Cohen's Kappa) against the classmate's
   re-annotation of the shared 50 tweets (`shared_annotation_50.csv`)
-- Optionally train a sentiment classifier on `tweets_augmented.csv` to measure the
-  augmentation/negation-preservation effect quantitatively
+- Train a sentiment classifier on the embedding vectors to measure the
+  augmentation/negation-preservation effect — using **grouped splits by
+  `source_id`** and ideally fitting embeddings inside the training folds only

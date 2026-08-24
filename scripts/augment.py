@@ -89,29 +89,25 @@ def main():
             skipped += 1
             continue
         label = clean_label(row["label"])
+        meta = {"source_id": row["source_id"], "entity": row["entity"], "label": label}
+        out_rows.append({**meta, "technique": "original", "augmented_text": " ".join(tokens)})
         for _ in range(VARIANTS_PER_TECHNIQUE):
             swapped = " ".join(random_swap(tokens.copy()))
-            out_rows.append(
-                {"source_id": row["source_id"], "entity": row["entity"], "label": label,
-                 "technique": "swap", "augmented_text": swapped}
-            )
+            out_rows.append({**meta, "technique": "swap", "augmented_text": swapped})
         for _ in range(VARIANTS_PER_TECHNIQUE):
             inserted = " ".join(random_insert(tokens.copy()))
-            out_rows.append(
-                {"source_id": row["source_id"], "entity": row["entity"], "label": label,
-                 "technique": "insert", "augmented_text": inserted}
-            )
+            out_rows.append({**meta, "technique": "insert", "augmented_text": inserted})
         for _ in range(VARIANTS_PER_TECHNIQUE):
             deleted = " ".join(random_delete(tokens.copy()))
-            out_rows.append(
-                {"source_id": row["source_id"], "entity": row["entity"], "label": label,
-                 "technique": "delete", "augmented_text": deleted}
-            )
+            out_rows.append({**meta, "technique": "delete", "augmented_text": deleted})
 
     out = pd.DataFrame(out_rows)
+    before_dedup = len(out)
+    out = out.drop_duplicates(subset=["source_id", "augmented_text"])
     out.to_csv(OUTPUT_CSV, index=False)
-    print(f"tweets augmented: {len(df) - skipped} (skipped {skipped} with <{MIN_TOKENS} tokens)")
-    print(f"augmented rows: {len(out)} | per technique: {out['technique'].value_counts().to_dict()}")
+    print(f"tweets processed: {len(df) - skipped} (skipped {skipped} with <{MIN_TOKENS} tokens)")
+    print(f"output rows: {len(out)} ({before_dedup - len(out)} exact duplicates removed)")
+    print(f"per technique: {out['technique'].value_counts().to_dict()}")
     print(f"labels: {sorted(out['label'].unique())}")
 
 
